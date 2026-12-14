@@ -44,6 +44,31 @@ function Resolve-Simac-ProntoError {
     }
 }
 
+function Invoke-ProntoRequest {
+    # Retries on 429 Too Many Requests with increasing wait; works in PowerShell 5.1 and 7
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [hashtable]
+        $Splat,
+
+        [int]
+        $MaxRetries = 5
+    )
+    for ($try = 1; ; $try++) {
+        try {
+            $output = Invoke-RestMethod @Splat
+            return $output            
+        }
+        catch {
+            $statusCode = if ($null -ne $_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
+            if ($statusCode -ne 429 -or $try -ge $MaxRetries) { throw }
+            Write-Warning "Too Many Requests, retry [$try] of [$MaxRetries]"
+            Start-Sleep -Seconds (6 * $try)
+        }
+    }
+}
+
 function Get-AccessToken {
     [CmdletBinding()]
     param ()
@@ -59,10 +84,7 @@ function Get-AccessToken {
                 password = $actionContext.Configuration.Password
             }
         }
-        # Wait 6 seconds in order to prevent error Too Many Requests
-        # Start-Sleep -Seconds  6
-
-        $token = Invoke-RestMethod @splatTokenParams #-Verbose:$false
+        $token = Invoke-ProntoRequest -Splat $splatTokenParams
 
         Write-Output $token.token
     }
@@ -85,27 +107,38 @@ try {
         Accept         = 'application/json'
     }
 
-    $splatRetrieveLicensePlatesParams = @{
-        Uri     = "$($actionContext.Configuration.BaseUrl)/api/v1/identifications?filter=LicensePlate"
-        Method  = 'GET'
-        Headers = $headers
-    }
-    $retrievedLicensePlates = (Invoke-RestMethod @splatRetrieveLicensePlatesParams).data.serialNumber
+    # Retrieve all pages (1000 records per page); follow links.next until it is empty
+    $retrievedLicensePlates = [System.Collections.Generic.List[string]]::new()
+    $page = 1
+    do {
+        $splatRetrieveLicensePlatesParams = @{
+            Uri     = "$($actionContext.Configuration.BaseUrl)/api/v1/identifications?filter=LicensePlate&page=$page"
+            Method  = 'GET'
+            Headers = $headers
+        }
+        $response = Invoke-ProntoRequest -Splat $splatRetrieveLicensePlatesParams
+        if ($response.data.Count -gt 0) {
+            $retrievedLicensePlates.AddRange([string[]]@($response.data.serialNumber))
+        }
+        $page++
+    } while (-not [string]::IsNullOrEmpty($response.links.next))
+
+    Write-Information ($retrievedLicensePlates | Measure-Object).count
 
     $resourceData = $resourceContext.SourceData | Where-Object { $null -ne $_.$correlationField -and $_.$correlationField -ne 'FOUTIEF' } | Select-Object * -Unique
-
+    
     $outputContext.Success = $true
     foreach ($resource in $resourceData) {        
         try {
             # If resource does not exist
-            if ($resource.$correlationField -notin $retrievedLicensePlates) {
+            if ($resource.$correlationField.trim() -notin $retrievedLicensePlates) {
                 # Make sure to test with special characters and if needed; add utf8 encoding.
                 if (-not ($actionContext.DryRun -eq $True)) {
                     Write-Information "Create [$($resource.$correlationField)] Simac Pronto resource"
                     
                     $newIdentificationBody = @{
-                        Id           = "$($resource.$correlationField)"
-                        SerialNumber = "$($resource.$correlationField)"
+                        Id           = "$($resource.$correlationField.trim())"
+                        SerialNumber = "$($resource.$correlationField.trim())"
                         Type         = "LicensePlate"
                         EntryDate    = (Get-Date).ToString('yyyy-MM-dd')
                     } | ConvertTo-Json
@@ -118,19 +151,19 @@ try {
                     }
 
                     if (-not($actionContext.DryRun -eq $true)) {
-                        $null = Invoke-RestMethod @splatAddIdentificationParams                
+                        $responseId = Invoke-ProntoRequest -Splat $splatAddIdentificationParams                
                     } 
                     
                     $outputContext.AuditLogs.Add([PSCustomObject]@{
                             Action  = 'CreateResource'
-                            Message = "Created Simac Pronto resource: [$($resource.$correlationField)] for License Plate [$($resource.$correlationField)]"
+                            Message = "Created Simac Pronto resource: [$($resource.$correlationField.trim())] for License Plate [$($resource.$correlationField.trim())]"
                             IsError = $false
                         })
                 }
                 else {                    
-                    Write-Information "[DryRun] Create Simac Pronto [$($resource.$correlationField)] resource, will be executed during enforcement"
+                    Write-Information "[DryRun] Create Simac Pronto [$($resource.$correlationField.trim())] resource, will be executed during enforcement"
 
-                    $auditLogMessage = "[DryRun] Create Simac Pronto [$($resource.$correlationField)] resource, will be executed during enforcement"
+                    $auditLogMessage = "[DryRun] Create Simac Pronto [$($resource.$correlationField.trim())] resource, will be executed during enforcement"
                     $outputContext.AuditLogs.Add([PSCustomObject]@{
                             Message = $auditLogMessage
                             IsError = $false
@@ -145,11 +178,11 @@ try {
             if ($($ex.Exception.GetType().FullName -eq 'Microsoft.PowerShell.Commands.HttpResponseException') -or
                 $($ex.Exception.GetType().FullName -eq 'System.Net.WebException')) {
                 $errorObj = Resolve-Simac-ProntoError -ErrorObject $ex
-                $auditLogMessage = "Could not create Simac Pronto resource for [$($resource.$correlationField)]. Error: $($errorObj.FriendlyMessage)"
+                $auditLogMessage = "Could not create Simac Pronto resource for [$($resource.$correlationField.trim())]. Error: $($errorObj.FriendlyMessage)"
                 Write-Warning "Error at Line '$($errorObj.ScriptLineNumber)': $($errorObj.Line). Error: $($errorObj.ErrorDetails)"
             }
             else {
-                $auditLogMessage = "Could not create Simac Pronto resource for [$($resource.$correlationField)]. Error: $($ex.Exception.Message)"
+                $auditLogMessage = "Could not create Simac Pronto resource for [$($resource.$correlationField.trim())]. Error: $($ex.Exception.Message)"
                 Write-Warning "Error at Line '$($ex.InvocationInfo.ScriptLineNumber)': $($ex.InvocationInfo.Line). Error: $($ex.Exception.Message)"
             }
             $outputContext.AuditLogs.Add([PSCustomObject]@{
