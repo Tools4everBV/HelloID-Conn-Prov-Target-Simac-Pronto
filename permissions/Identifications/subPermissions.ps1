@@ -48,7 +48,7 @@ function Resolve-Simac-ProntoError {
 }
 
 function Invoke-ProntoRequest {
-    # Retries on 429 Too Many Requests with increasing wait; works in PowerShell 5.1 and 7
+    # Retries on 429 Too Many Requests with a fixed wait of 6 seconds; works in PowerShell 5.1 and 7
     [CmdletBinding()]
     param (
         [Parameter(Mandatory)]
@@ -56,18 +56,18 @@ function Invoke-ProntoRequest {
         $Splat,
 
         [int]
-        $MaxRetries = 5
+        $MaxRetries = 4
     )
-    for ($try = 1; ; $try++) {
+    for ($try = 1; $try -le $MaxRetries; $try++) {
         try {
             $output = Invoke-RestMethod @Splat
             return $output
         }
         catch {
             $statusCode = if ($null -ne $_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
-            if ($statusCode -ne 429 -or $try -ge $MaxRetries) { throw }
+            if ($statusCode -ne 429 -or $try -ge $MaxRetries) { $PSCmdlet.ThrowTerminatingError($_) }
             Write-Warning "Too Many Requests, retry [$try] of [$MaxRetries]"
-            Start-Sleep -Seconds (6 * $try)
+            Start-Sleep -Seconds 6
         }
     }
 }
