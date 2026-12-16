@@ -44,6 +44,32 @@ function Resolve-Simac-ProntoError {
     }
 }
 
+function Invoke-ProntoRequest {
+    # Retries on 429 Too Many Requests with a fixed wait of 6 seconds; works in PowerShell 5.1 and 7
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [hashtable]
+        $Splat,
+
+        [int]
+        $MaxRetries = 4
+    )
+    for ($try = 1; $try -le $MaxRetries; $try++) {
+        try {
+            
+            $output = Invoke-RestMethod @Splat
+            return $output
+        }
+        catch {
+            $statusCode = if ($null -ne $_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
+            if ($statusCode -ne 429 -or $try -ge $MaxRetries) { $PSCmdlet.ThrowTerminatingError($_) }
+            Write-Warning "Too Many Requests, retry [$try] of [$MaxRetries]"
+            Start-Sleep -Seconds 6
+        }
+    }
+}
+
 function Get-AccessToken {
     [CmdletBinding()]
     param ()
@@ -59,10 +85,8 @@ function Get-AccessToken {
                 password = $actionContext.Configuration.Password
             }
         }
-        # Wait 6 seconds in order to prevent error Too Many Requests
-        Start-Sleep -Seconds  6
 
-        $token = Invoke-RestMethod @splatTokenParams #-Verbose:$false
+        $token = Invoke-ProntoRequest -Splat $splatTokenParams #-Verbose:$false
 
         Write-Output $token.token
     }
@@ -94,7 +118,7 @@ try {
         Headers = $headers
     }
     try {
-        $correlatedAccount = (Invoke-RestMethod @splatGetUserParams) | Select-Object -First 1
+        $correlatedAccount = (Invoke-ProntoRequest -Splat $splatGetUserParams) | Select-Object -First 1
     }
     catch {
         if ($_.Exception.Response.StatusCode -eq 404) {
@@ -132,7 +156,7 @@ try {
 
             if (-not($actionContext.DryRun -eq $true)) {
                 Write-Information "Granting Simac-Pronto permission: [$($actionContext.PermissionDisplayName)] - [$($actionContext.References.Permission.Reference)]"
-                $null = Invoke-RestMethod @splatGrantParams
+                $null = Invoke-ProntoRequest -Splat $splatGrantParams
 
             }
             else {

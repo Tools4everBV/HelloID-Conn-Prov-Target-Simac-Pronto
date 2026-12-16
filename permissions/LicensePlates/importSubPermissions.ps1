@@ -48,6 +48,31 @@ function Resolve-Simac-ProntoError {
     }
 }
 
+function Invoke-ProntoRequest {
+    # Retries on 429 Too Many Requests with a fixed wait of 6 seconds; works in PowerShell 5.1 and 7
+    [CmdletBinding()]
+    param (
+        [Parameter(Mandatory)]
+        [hashtable]
+        $Splat,
+
+        [int]
+        $MaxRetries = 4
+    )
+    for ($try = 1; $try -le $MaxRetries; $try++) {
+        try {
+            $output = Invoke-RestMethod @Splat
+            return $output
+        }
+        catch {
+            $statusCode = if ($null -ne $_.Exception.Response) { [int]$_.Exception.Response.StatusCode }
+            if ($statusCode -ne 429 -or $try -ge $MaxRetries) { $PSCmdlet.ThrowTerminatingError($_) }
+            Write-Warning "Too Many Requests, retry [$try] of [$MaxRetries]"
+            Start-Sleep -Seconds 6
+        }
+    }
+}
+
 function Get-AccessToken {
     [CmdletBinding()]
     param ()
@@ -63,10 +88,8 @@ function Get-AccessToken {
                 password = $actionContext.Configuration.Password
             }
         }
-        # Wait 6 seconds in order to prevent error Too Many Requests
-        Start-Sleep -Seconds  6
         
-        $token = Invoke-RestMethod @splatTokenParams #-Verbose:$false
+        $token = Invoke-ProntoRequest -Splat $splatTokenParams #-Verbose:$false
 
         Write-Output $token.token
     }
@@ -95,7 +118,7 @@ try {
             Method  = 'GET'
             Headers = $headers
         }
-        $response = Invoke-RestMethod @splatImportAccountParams
+        $response = Invoke-ProntoRequest -Splat $splatImportAccountParams
 
         if ($response.data) {
             $importedAccounts += $response.data | Select-Object -Property Id, Identifications
@@ -111,7 +134,7 @@ try {
             Method  = 'GET'
             Headers = $headers
         }
-        $response = Invoke-RestMethod @splatImportPermissionParams
+        $response = Invoke-ProntoRequest -Splat $splatImportPermissionParams
 
         if ($response.data) {
             foreach ($importedPermission in $response.data) {

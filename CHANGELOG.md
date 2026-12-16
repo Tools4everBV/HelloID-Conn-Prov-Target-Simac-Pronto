@@ -2,9 +2,14 @@
 
 All notable changes to this project will be documented in this file. The format is based on [Keep a Changelog](https://keepachangelog.com), and this project adheres to [Semantic Versioning](https://semver.org).
 
+## [1.0.3] - 14-12-2026
+
+- Added paging functionality for Pronto endpoints in resource scripts
+- Better method implemented to retry calls after _429 Too Many Requests_ error.
+
 ## [1.0.2] - 29-07-2026
 
-Added functionality to use licenseplates as identifications
+- Added functionality to use licenseplates as identifications
 
 ### Added
 
